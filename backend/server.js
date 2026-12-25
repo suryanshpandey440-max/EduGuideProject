@@ -52,7 +52,119 @@ app.delete('/api/bookmarks/:title', auth, async (req, res, next) => { try { cons
 app.get('/api/quiz/questions', (_req, res) => res.json({ questions: [{ id: 'interest-1', category: 'Interests', question: 'Which activities do you enjoy?', choices: ['Solving problems', 'Helping people', 'Creating things'] }] }))
 app.post('/api/quiz/submit', auth, [body('answers').isObject({ strict: true })], validate, async (req, res, next) => { try { const entries = Object.entries(req.body.answers).slice(0, 30); if (entries.some(([key, value]) => !/^\d{1,2}$/.test(key) || !Number.isInteger(value) || value < 0 || value > 3)) return res.status(400).json({ message: 'Assessment answers are invalid.' }); const counts = [0, 1, 2, 3].map((choice) => entries.filter(([, answer]) => answer === choice).length); const results = counts.map((score, index) => ({ category: ['Technology', 'Health sciences', 'Design & media', 'Business'][index], score, match: entries.length ? Math.round(score / entries.length * 100) : 0 })); const result = await QuizResult.create({ user: req.user._id, answers: Object.fromEntries(entries), results }); res.status(201).json({ result, message: 'Your assessment is saved.' }) } catch (error) { next(error) } })
 app.get('/api/quiz/results', auth, async (req, res, next) => { try { res.json({ results: await QuizResult.find(ownQuery(req)).sort({ createdAt: -1 }).limit(20).lean() }) } catch (error) { next(error) } })
-app.post('/api/chat', auth, [body('messages').isArray({ min: 1, max: 8 }), body('messages.*.role').isIn(['user', 'assistant']), body('messages.*.content').isString().trim().isLength({ min: 1, max: 2000 })], validate, async (req, res, next) => { try { if (!process.env.OPENAI_API_KEY) return res.status(503).json({ message: 'EduGuide Assistant is not configured yet. Please try again later.' }); const messages = req.body.messages.filter((message) => message.content.trim()).slice(-8); if (messages.at(-1)?.role !== 'user') return res.status(400).json({ message: 'Please send a message to continue.' }); const response = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: process.env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0.5, max_tokens: 450, messages: [{ role: 'system', content: 'You are EduGuide Assistant, a supportive education and career exploration guide for students in India. Encourage the student to investigate options and consider their own interests. Do not present invented institution fees, admission rules, exam dates, rankings or job guarantees as facts. Remind users to check official sources for current eligibility and admissions. Answer in the language the student uses, English or Hindi.' }, ...messages] }), signal: AbortSignal.timeout(20000) }); if (!response.ok) { if (response.status === 429) return res.status(503).json({ message: 'The assistant is busy right now. Please try again shortly.' }); return res.status(502).json({ message: 'The assistant could not answer right now. Please try again later.' }) } const payload = await response.json(); const reply = payload.choices?.[0]?.message?.content?.trim(); if (!reply) return res.status(502).json({ message: 'The assistant returned an empty response. Please try again.' }); await ChatConversation.findOneAndUpdate({ user: req.user._id }, { $push: { messages: { $each: [...messages, { role: 'assistant', content: reply }].slice(-30) } } }, { upsert: true, new: true }); return res.json({ reply }) } catch (error) { next(error) } })
+
+app.post(
+  '/api/chat',
+  auth,
+  [
+    body('messages').isArray({ min: 1, max: 8 }),
+    body('messages.*.role').isIn(['user', 'assistant']),
+    body('messages.*.content')
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 2000 })
+  ],
+  validate,
+  async (req, res, next) => {
+    try {
+      if (!process.env.OPENAI_API_KEY) {
+        console.error('OpenAI Error: OPENAI_API_KEY is missing');
+
+        return res.status(503).json({
+          message: 'EduGuide Assistant is not configured yet. Please try again later.'
+        });
+      }
+
+      const messages = req.body.messages
+        .filter((message) => message.content.trim())
+        .slice(-8);
+
+      if (messages.at(-1)?.role !== 'user') {
+        return res.status(400).json({
+          message: 'Please send a message to continue.'
+        });
+      }
+
+      const response = await fetch(
+        'https://api.openai.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+            temperature: 0.5,
+            max_tokens: 450,
+            messages: [
+              {
+                role: 'system',
+                content: 'You are EduGuide Assistant, a supportive education and career exploration guide for students in India. Encourage the student to investigate options and consider their own interests. Do not present invented institution fees, admission rules, exam dates, rankings or job guarantees as facts. Remind users to check official sources for current eligibility and admissions. Answer in the language the student uses, English or Hindi.'
+              },
+              ...messages
+            ]
+          }),
+          signal: AbortSignal.timeout(20000)
+        }
+      );
+
+      if (!response.ok) {
+        const errorDetails = await response.text();
+
+        console.error(
+          'OpenAI API Error:',
+          response.status,
+          errorDetails.slice(0, 1000)
+        );
+
+        if (response.status === 429) {
+          return res.status(503).json({
+            message: 'The assistant is busy right now. Please try again shortly.'
+          });
+        }
+
+        return res.status(502).json({
+          message: 'The assistant could not answer right now. Please try again later.'
+        });
+      }
+
+      const payload = await response.json();
+
+      const reply = payload.choices?.[0]?.message?.content?.trim();
+
+      if (!reply) {
+        console.error('OpenAI Error: Empty response received');
+
+        return res.status(502).json({
+          message: 'The assistant returned an empty response. Please try again.'
+        });
+      }
+
+      await ChatConversation.findOneAndUpdate(
+        { user: req.user._id },
+        {
+          $push: {
+            messages: {
+              $each: [
+                ...messages,
+                { role: 'assistant', content: reply }
+              ].slice(-30)
+            }
+          }
+        },
+        { upsert: true, new: true }
+      );
+
+      return res.json({ reply });
+
+    } catch (error) {
+      console.error('Chat Route Error:', error.message);
+      next(error);
+    }
+  }
+);
+
 app.get('/api/admin/stats', auth, admin, async (_req, res, next) => { try { const [students, careers, courses, colleges, todos] = await Promise.all([User.countDocuments({ role: 'student' }), Career.countDocuments(), Course.countDocuments(), College.countDocuments(), Todo.countDocuments()]); res.json({ students, careers, courses, colleges, todos }) } catch (error) { next(error) } })
 app.post('/api/admin/initialize', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5 }), [body('setupKey').isString().isLength({ min: 20, max: 200 }), body('email').isEmail().normalizeEmail()], validate, async (req, res, next) => { try { if (!process.env.ADMIN_SETUP_KEY || !process.env.ADMIN_EMAIL || req.body.setupKey !== process.env.ADMIN_SETUP_KEY || req.body.email !== process.env.ADMIN_EMAIL.toLowerCase()) return res.status(403).json({ message: 'Administrator setup is not authorized.' }); const user = await User.findOneAndUpdate({ email: process.env.ADMIN_EMAIL.toLowerCase() }, { $set: { role: 'admin' } }, { new: true }); if (!user) return res.status(404).json({ message: 'Create an account for the configured admin email first.' }); res.json({ message: 'Administrator role initialized.' }) } catch (error) { next(error) } })
 app.use((_req, res) => res.status(404).json({ message: 'API route not found.' }))
