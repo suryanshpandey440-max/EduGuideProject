@@ -133,7 +133,7 @@ app.post(
       const payload = await response.json();
       const reply = payload.choices?.[0]?.message?.content?.trim();
 
-      console.log('Groq response:', JSON.stringify(payload, null, 2));
+    
 
       if (!reply) {
         console.error('Groq Error: Empty response received');
