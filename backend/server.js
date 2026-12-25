@@ -11,6 +11,7 @@ import { body, validationResult } from 'express-validator'
 import { Bookmark, Career, ChatConversation, College, Course, QuizResult, StudyMaterial, Todo, User } from './models/index.js'
 
 const app = express()
+app.set('trust proxy', 1)
 const port = Number(process.env.PORT || 4000)
 const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',').map((origin) => origin.trim())
 app.disable('x-powered-by')
